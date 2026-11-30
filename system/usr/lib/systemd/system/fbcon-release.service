@@ -1,0 +1,9 @@
+[Unit]
+Description=Unbind fbcon while greetd owns VT1
+# Only while greetd runs, so boot, initrd and rescue shells keep their text console
+Requisite=greetd.service
+After=greetd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/fbcon-release

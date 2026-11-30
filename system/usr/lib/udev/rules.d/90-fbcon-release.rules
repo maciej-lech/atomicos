@@ -1,0 +1,3 @@
+# Run fbcon-release.service when the deferred fbcon takeover registers the
+# framebuffer console; greetd triggers it after its ExecStartPre has exited
+ACTION=="add", SUBSYSTEM=="vtconsole", ATTR{name}=="*frame buffer*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="fbcon-release.service"
