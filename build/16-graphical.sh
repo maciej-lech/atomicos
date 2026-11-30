@@ -49,7 +49,7 @@ copr_install_isolated "maciej-lech/atomicos" --setopt=install_weak_deps=False ni
 assert_from_repo "copr:copr.fedorainfracloud.org:maciej-lech:atomicos" niri
 
 copr_install_isolated "scottames/ghostty" ghostty
-terra_install_isolated handy satty
+terra_install_isolated handy satty t3code
 
 copr_install_isolated "duxlabs/dms-git" \
 	--enablerepo="coprdep:copr.fedorainfracloud.org:duxlabs:dux-repo" \
