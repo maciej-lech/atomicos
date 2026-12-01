@@ -32,6 +32,16 @@
     },
     {
       customType: 'regex',
+      description: 'Match upstream versions of repackaged COPR packages',
+      managerFilePatterns: [
+        '/^packages/[^/]+/[^/]+\\.spec$/',
+      ],
+      matchStrings: [
+        '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: extractVersion=(?<extractVersion>\\S+))?\\s+Version:\\s+(?<currentValue>\\S+)',
+      ],
+    },
+    {
+      customType: 'regex',
       description: 'Match tool versions passed to actions in workflows',
       managerFilePatterns: [
         '/^\\.github/workflows/.*\\.ya?ml$/',

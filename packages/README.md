@@ -1,6 +1,6 @@
 # Packages
 
-RPMs the image needs patched or rebuilt, built in COPR [`maciej-lech/atomicos`](https://copr.fedorainfracloud.org/coprs/maciej-lech/atomicos/)
+RPMs the image needs patched, rebuilt or repackaged, built in COPR [`maciej-lech/atomicos`](https://copr.fedorainfracloud.org/coprs/maciej-lech/atomicos/)
 for every chroot of the project (Fedora releases and rawhide).
 
 ## Layout
@@ -55,3 +55,10 @@ Fedora dist-git `rpms/niri` f45 (`e475123`) plus one patch from the `proto/pause
 the DRM devices before exit, so outputs stay lit for the next compositor at the greeter to session handoff (niri
 discussion [#4763](https://github.com/niri-wm/niri/discussions/4763)). Regenerate the patch with
 `git format-patch --no-signature v26.04..<branch>` and drop the email from the `From:` line.
+
+## zeron
+
+[Zeron](https://github.com/zeronsh/zeron) release tarballs repackaged as is (no source build), installed to
+`/usr/lib64/zeron` with `/usr/bin/zeron`. Outside `~/.zeron/app` the app counts as unmanaged and does not update
+itself, so updates come from the package: Renovate bumps `Version:` from the GitHub releases, and the merge rebuilds it
+in COPR. `%changelog` stays empty, since Renovate only touches `Version:`.
