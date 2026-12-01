@@ -8,7 +8,7 @@ COPY cosign.pub /system/usr/share/pki/containers/atomicos.pub
 COPY --from=ghcr.io/ublue-os/brew@sha256:2dfbc7797850609fe2abde9e5ade8f412ac8bf9001847cc29601af32c2c43dc4 /system_files/usr/share/homebrew.tar.zst /system/usr/share/homebrew.tar.zst
 
 # Fedora base-atomic, no DE
-FROM quay.io/fedora-ostree-desktops/base-atomic:45@sha256:6425035b4155636b12183207045a306d1e80e94be259e1743681fb17d7492276
+FROM quay.io/fedora-ostree-desktops/base-atomic:45@sha256:331cc62bdd27b5a8f6df74c8d3894181b73667d737b96efdd8421af3a77b2c60
 
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=cache,dst=/var/cache \
