@@ -47,6 +47,7 @@ dnf5 install -y \
 # a newer Fedora niri fails the build until the patch is rebased
 copr_install_isolated "maciej-lech/atomicos" --setopt=install_weak_deps=False niri
 assert_from_repo "copr:copr.fedorainfracloud.org:maciej-lech:atomicos" niri
+copr_install_isolated "maciej-lech/atomicos" zeron
 
 copr_install_isolated "scottames/ghostty" ghostty
 terra_install_isolated handy satty t3code
