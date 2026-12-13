@@ -148,7 +148,7 @@ jobs:
       - name: Build Image
         id: build_image
         continue-on-error: ${{ github.event_name != 'pull_request' }}
-        uses: redhat-actions/buildah-build@719e3c40d8af9790c23eca13f7daa339f2867034 # v3
+        uses: redhat-actions/buildah-build@fe349219661724c38ee6c7c550cf888f5516b32e # v3
         with: &build_image_with
           containerfiles: |
             ./Containerfile
@@ -161,12 +161,12 @@ jobs:
         id: build_image_2
         if: github.event_name != 'pull_request' && steps.build_image.outcome == 'failure'
         continue-on-error: true
-        uses: redhat-actions/buildah-build@719e3c40d8af9790c23eca13f7daa339f2867034 # v3
+        uses: redhat-actions/buildah-build@fe349219661724c38ee6c7c550cf888f5516b32e # v3
         with: *build_image_with
 
       - name: Build Image (attempt 3)
         if: github.event_name != 'pull_request' && steps.build_image_2.outcome == 'failure'
-        uses: redhat-actions/buildah-build@719e3c40d8af9790c23eca13f7daa339f2867034 # v3
+        uses: redhat-actions/buildah-build@fe349219661724c38ee6c7c550cf888f5516b32e # v3
         with: *build_image_with
 
       # Split into package-based layers so clients download only what changed
