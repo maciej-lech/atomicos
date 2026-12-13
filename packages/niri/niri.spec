@@ -3,7 +3,7 @@
 Name:           niri
 Version:        26.04
 # atomicos: Fedora's release plus a local suffix, so it sorts above Fedora's build of the same version
-Release:        3.1.atomicos%{?dist}
+Release:        5.1.atomicos%{?dist}
 Summary:        Scrollable-tiling Wayland compositor
 
 SourceLicense:  GPL-3.0-or-later
@@ -170,7 +170,7 @@ export RAYON_NUM_THREADS=2
 %systemd_user_preun niri.service
 
 %postun
-%systemd_user_postun_with_reload niri.service
+%systemd_user_postun niri.service
 
 %files
 %license LICENSE
@@ -197,6 +197,9 @@ export RAYON_NUM_THREADS=2
 %{zsh_completions_dir}/_niri
 
 %changelog
+* Sun Dec 13 2026 Maciej Lech - 26.04-5.1.atomicos
+- Rebase on Fedora dist-git rpms/niri f45 148e36c (no niri.service reload on upgrade)
+
 * Fri Nov 27 2026 Maciej Lech - 26.04-3.1.atomicos
 - Rebase on Fedora dist-git rpms/niri f45 e475123 (oo7-portal as Secret portal)
 
