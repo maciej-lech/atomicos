@@ -86,7 +86,7 @@ jobs:
               exit 1
             fi
             case "$ref" in
-              quay.io/fedora-ostree-desktops/*) key=.github/cosign/quay.io-fedora-ostree-desktops.pub ;;
+              quay.io/fedora-atomic-desktops-preview/*) key=.github/cosign/quay.io-fedora-atomic-desktops-preview.pub ;;
               ghcr.io/ublue-os/*) key=.github/cosign/ghcr.io-ublue-os.pub ;;
               *)
                 echo "::error::No cosign key configured for ${ref}"

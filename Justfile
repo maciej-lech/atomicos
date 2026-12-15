@@ -410,7 +410,7 @@ update-vendored:
 
     # Keys CI verifies Containerfile source images against
     mkdir "$tmp/cosign"
-    curl -fsSL -o "$tmp/cosign/quay.io-fedora-ostree-desktops.pub" https://gitlab.com/fedora/ostree/ci-test/-/raw/main/quay.io-fedora-ostree-desktops.pub
+    curl -fsSL -o "$tmp/cosign/quay.io-fedora-atomic-desktops-preview.pub" https://forge.fedoraproject.org/atomic-desktops/bootc-preview/raw/branch/main/quay.io-fedora-atomic-desktops-preview.pub
     curl -fsSL -o "$tmp/cosign/ghcr.io-ublue-os.pub" https://raw.githubusercontent.com/ublue-os/main/main/cosign.pub
     for key in "$tmp/cosign"/*.pub; do
         openssl pkey -pubin -in "$key" -noout
@@ -420,6 +420,7 @@ update-vendored:
     install -m0644 "$tmp/terra.repo" system/etc/yum.repos.d/terra.repo
     rm -f "$keydir"/RPM-GPG-KEY-terra*
     install -m0644 -D -t "$keydir" "$tmp/keys"/*
+    rm -f .github/cosign/*.pub
     install -m0644 -D -t .github/cosign "$tmp/cosign"/*.pub
     git status --short system/etc .github/cosign
 
