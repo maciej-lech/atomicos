@@ -132,12 +132,6 @@ jobs:
             verified=$((verified + 1))
           done
 
-          # Server rechunking borrows rpm-ostree from Containerfile.desktop's base-atomic
-          if [[ "${FLAVOR}" == "server" && "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
-            chunker_ref=$(just _chunker-image)
-            verify_ref "$chunker_ref"
-          fi
-
           if [[ $verified -eq 0 ]]; then
             echo "::error::No source images found in ${CONTAINERFILE}"
             exit 1

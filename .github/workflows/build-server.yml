@@ -5,7 +5,7 @@ on:
   pull_request:
     branches:
       - master
-    paths:
+    paths: &server_paths
       - "Containerfile.server"
       - "build/repo-helpers.sh"
       - "build/common/**"
@@ -23,19 +23,7 @@ on:
   push:
     branches:
       - master
-    paths:
-      - "Containerfile.server"
-      - "build/repo-helpers.sh"
-      - "build/common/**"
-      - "build/server/**"
-      - "build/gpg/**"
-      - "system/common/**"
-      - "system/server/**"
-      - "cosign.pub"
-      - "Justfile"
-      - ".github/cosign/**"
-      - ".github/workflows/build-server.yml"
-      - ".github/workflows/_build-flavor.yml"
+    paths: *server_paths
   workflow_dispatch:
 
 permissions:
@@ -47,7 +35,7 @@ concurrency:
 
 jobs:
   build:
-    uses: ./.github/workflows/_build-flavor.yml
+    uses: $/.github/workflows/_build-flavor.yml
     permissions:
       contents: read
       packages: write

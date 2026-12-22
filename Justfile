@@ -1,5 +1,6 @@
 export image_name := env("IMAGE_NAME", "atomicos")
 export default_flavor := env("DEFAULT_FLAVOR", "desktop")
+export default_tag := env("DEFAULT_TAG", "stable")
 export image_registry := env("IMAGE_REGISTRY", "ghcr.io/maciej-lech")
 export bib_image := env("BIB_IMAGE", "ghcr.io/osbuild/bootc-image-builder:latest@sha256:83e1675a3970f7192f73613ddaf7e8654da5b333beaeebb0b1f6bccf21e417ce")
 export qemu_image := env("QEMU_IMAGE", "ghcr.io/qemus/qemu:7.50@sha256:e7f6fda52503a546fd649670ba46e4bc23dc6dcef275bc3fac48877fbbc430df")
@@ -39,13 +40,36 @@ _check-flavor $flavor:
             ;;
     esac
 
+# Resolve default tag for a flavor (desktop honors DEFAULT_TAG, server uses 'server')
+[private]
+_default-tag $flavor $tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -n "${tag}" ]]; then
+        echo "${tag}"
+    elif [[ "${flavor}" == "desktop" ]]; then
+        echo "${DEFAULT_TAG:-stable}"
+    else
+        echo "${flavor}"
+    fi
+
 # Create a throwaway local cloud-init NoCloud seed ISO for testing the server VM
+# Uses ~/.ssh/id_*.pub by default; set SEED_PASSWORD to opt into password login.
 [private]
 _make-cloud-init-seed $out_iso:
     #!/usr/bin/env bash
     set -euo pipefail
     seed_dir=$(mktemp -p "${PWD}" -d -t _build-seed.XXXXXXXXXX)
     trap 'rm -rf "${seed_dir}"' EXIT
+
+    shopt -s nullglob
+    keys=("${HOME}"/.ssh/id_*.pub)
+    shopt -u nullglob
+    seed_password="${SEED_PASSWORD:-}"
+    if ((${#keys[@]} == 0)) && [[ -z "${seed_password}" ]]; then
+        echo "ERROR: no ~/.ssh/id_*.pub keys found; add an SSH public key or set SEED_PASSWORD for local VM testing" >&2
+        exit 1
+    fi
 
     cat >"${seed_dir}/meta-data" <<'EOF'
     instance-id: atomicos-server-local
@@ -58,23 +82,26 @@ _make-cloud-init-seed $out_iso:
     users:
       - name: admin
         groups: [wheel]
-        sudo: ALL=(ALL) NOPASSWD:ALL
         shell: /usr/bin/fish
-        lock_passwd: false
-        plain_text_passwd: atomicos
     EOF
-        shopt -s nullglob
-        keys=("${HOME}"/.ssh/id_*.pub)
-        shopt -u nullglob
+        if [[ -n "${seed_password}" ]]; then
+            echo "    lock_passwd: false"
+            printf '    plain_text_passwd: %s\n' "$(jq -Rn --arg v "${seed_password}" '$v')"
+        else
+            echo "    lock_passwd: true"
+        fi
         if ((${#keys[@]} > 0)); then
             echo "    ssh_authorized_keys:"
             for pub in "${keys[@]}"; do
-                echo "      - $(cat "${pub}")"
+                key_line=$(tr -d '\r\n' <"${pub}")
+                printf '      - %s\n' "$(jq -Rn --arg k "${key_line}" '$k')"
             done
         fi
-        cat <<'EOF'
-    ssh_pwauth: true
-    EOF
+        if [[ -n "${seed_password}" ]]; then
+            echo "ssh_pwauth: true"
+        else
+            echo "ssh_pwauth: false"
+        fi
     } >"${seed_dir}/user-data"
 
     if command -v mkisofs >/dev/null; then
@@ -93,7 +120,7 @@ build $flavor=default_flavor $target_image=image_name $tag="": (_check-flavor fl
     #!/usr/bin/env bash
     set -euo pipefail
 
-    tag="${tag:-${flavor}}"
+    tag="$(just _default-tag "${flavor}" "${tag}")"
     # Avoid rootless podman bind-mounting host NOTIFY_SOCKET into /run/user/<uid>,
     # which leaves an empty mountpoint that fails `bootc container lint --fatal-warnings`.
     unset NOTIFY_SOCKET
@@ -109,42 +136,19 @@ build $flavor=default_flavor $target_image=image_name $tag="": (_check-flavor fl
         --tag "${target_image}:${tag}" \
         .
 
-# Print the pinned base-atomic image used as rpm-ostree chunker for server
-[private]
-_chunker-image:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    ref="$(sed -nE 's/^FROM (quay\.io\/fedora-atomic-desktops-preview\/base-atomic:[^ ]+).*/\1/p' Containerfile.desktop)"
-    if [[ -z "${ref}" ]]; then
-        echo "ERROR: could not find base-atomic chunker reference in Containerfile.desktop" >&2
-        exit 1
-    fi
-    echo "${ref}"
-
 # Split the image into package-based layers for smaller delta updates
 rechunk $flavor=default_flavor $target_image=image_name $tag="": (_check-flavor flavor)
     #!/usr/bin/env bash
     set -xeuo pipefail
 
-    tag="${tag:-${flavor}}"
+    tag="$(just _default-tag "${flavor}" "${tag}")"
+    # Both base-atomic (desktop) and fedora-bootc (server) ship rpm-ostree, so each
+    # image doubles as its own chunker.
     GRAPHROOT="$(podman info --format '{{ '{{.Store.GraphRoot}}' }}')"
 
     # 90-cleanup.sh empties /var, but rpm-ostree needs a disk-backed /var/tmp
     VARTMP="$(mktemp -p "${PWD}" -d -t _build-rechunk.XXXXXXXXXX)"
     trap 'podman unshare rm -rf "${VARTMP}"' EXIT
-
-    # Desktop ships rpm-ostree itself; server uses fedora-bootc without rpm-ostree,
-    # so borrow rpm-ostree from the pinned base-atomic image in Containerfile.desktop.
-    case "${flavor}" in
-        desktop)
-            chunker_image="localhost/${target_image}:${tag}"
-            chunker_pull="never"
-            ;;
-        server)
-            chunker_image="$(just _chunker-image)"
-            chunker_pull="missing"
-            ;;
-    esac
 
     # build-chunked-oci drops the source labels; carry them over except the
     # content hashes it regenerates
@@ -153,13 +157,13 @@ rechunk $flavor=default_flavor $target_image=image_name $tag="": (_check-flavor 
       | select(.key | IN("ostree.commit", "ostree.final-diffid", "rpmostree.inputhash") | not)
       | "--label=\(.key)=\(.value)"')
 
-    podman run --rm --pull="${chunker_pull}" --privileged \
+    podman run --rm --pull=never --privileged \
       --mount=type=image,src="${target_image}:${tag}",target=/rpm-ostree \
       --mount=type=bind,src="${VARTMP}",target=/var/tmp,rw \
       --mount=type=bind,src="${GRAPHROOT}",target=/run/host-container-storage,rw \
       --mount=type=tmpfs,target=/run/rpm-ostree-storage \
       --entrypoint /usr/bin/rpm-ostree \
-      "${chunker_image}" \
+      "localhost/${target_image}:${tag}" \
       compose build-chunked-oci \
       --max-layers 127 \
       --format-version=2 \
@@ -218,7 +222,7 @@ _build-bib $flavor $target_image $tag $type: (_check-flavor-type flavor type)
     #!/usr/bin/env bash
     set -euo pipefail
 
-    tag="${tag:-${flavor}}"
+    tag="$(just _default-tag "${flavor}" "${tag}")"
 
     case "${flavor}:${type}" in
         desktop:iso)
@@ -361,7 +365,9 @@ _run-vm $flavor $target_image $tag $type: (_check-flavor-type flavor type)
 
     seed_tmp=""
     cleanup() {
-        [[ -n "${seed_tmp}" ]] && rm -rf "${seed_tmp}"
+        if [[ -n "${seed_tmp}" ]]; then
+            rm -rf "${seed_tmp}"
+        fi
     }
     trap cleanup EXIT
 

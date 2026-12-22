@@ -71,12 +71,13 @@ jobs:
           verified_ref="${image}@${digest}"
           cosign verify --key cosign.pub "${verified_ref}" > /dev/null
 
-          # Pull the verified digest into rootful storage and tag it :${tag};
-          # `just build-qcow2` reuses that rootful image as-is so BIB records :${tag} as origin.
+          # Pull the verified digest into rootful storage and tag it :server so
+          # VMs provisioned from a dated snapshot (server.YYYYMMDD) still track
+          # rolling :server updates via bootc.
           sudo podman pull "${verified_ref}"
-          sudo podman tag "${verified_ref}" "${image_ref}"
+          sudo podman tag "${verified_ref}" "${image}:server"
 
-          IMAGE_REGISTRY="${registry}" IMAGE_NAME="${name}" just build-qcow2 server "${image}" "${tag}"
+          IMAGE_REGISTRY="${registry}" IMAGE_NAME="${name}" just build-qcow2 server "${image}" server
 
           mkdir -p artifacts
           artifact_name="atomicos-${tag}.qcow2.zst"

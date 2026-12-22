@@ -1,2 +1,5 @@
 [install]
-root-fs-type = "ext4"
+enforce-container-sigpolicy = true
+
+[install.filesystem.root]
+type = "ext4"

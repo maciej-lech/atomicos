@@ -49,12 +49,11 @@ check_ids() {
 	local types="$2"
 	local usr_db="/usr/lib/$db"
 	local etc_db="/etc/$db"
-	local usr_present=1
 	if [[ ! -f "$usr_db" ]]; then
-		usr_db=/dev/null
-		usr_present=0
+		echo "ERROR: expected nss-altfiles base database $usr_db is missing" >&2
+		return 1
 	fi
-	awk -v db="$db" -v types="$types" -v usr_present="$usr_present" '
+	awk -v db="$db" -v types="$types" '
 		ARGIND == 1 {
 			if ($1 ~ types) pinned[$2] = $3
 			next
@@ -79,10 +78,10 @@ check_ids() {
 			src_of[name] = src
 			name_of[id] = name
 			if (ARGIND == 3 && id != 0) {
-				if (usr_present && !(name in pinned)) {
+				if (!(name in pinned)) {
 					printf "%s: %s (%s) is not pinned in 00-atomicos-*-ids.conf\n", db, name, id
 					bad = 1
-				} else if ((name in pinned) && pinned[name] != id) {
+				} else if (pinned[name] != id) {
 					printf "%s: %s is %s, pinned to %s\n", db, name, id, pinned[name]
 					bad = 1
 				}

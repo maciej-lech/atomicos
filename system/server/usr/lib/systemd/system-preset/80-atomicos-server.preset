@@ -5,5 +5,5 @@ enable cloud-init-main.service
 enable cloud-init-network.service
 enable cloud-config.service
 enable cloud-final.service
-enable atomicos-enforce-sigpolicy.service
 enable atomicos-user-linger.service
+disable bootc-fetch-apply-updates.timer

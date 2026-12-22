@@ -22,5 +22,6 @@ jobs:
           packages: atomicos
           older-than: 90 days
           delete-orphaned-images: true
+          exclude-tags: '^(desktop|server|stable|latest)$'
           keep-n-tagged: 20
           keep-n-untagged: 7

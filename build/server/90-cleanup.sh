@@ -2,4 +2,6 @@
 
 set -eoux pipefail
 
-systemctl disable dnf-makecache.timer
+systemctl disable \
+	bootc-fetch-apply-updates.timer \
+	dnf-makecache.timer
