@@ -72,7 +72,11 @@
     {
       "description": "Fedora major version follows the image rebase; the next major tag is rawhide until release",
       "matchDatasources": ["docker"],
-      "matchPackageNames": ["quay.io/fedora/fedora"],
+      "matchPackageNames": [
+        "quay.io/fedora/fedora",
+        "quay.io/fedora/fedora-bootc",
+        "quay.io/fedora-atomic-desktops-preview/base-atomic",
+      ],
       "matchUpdateTypes": ["major"],
       "enabled": false,
     },

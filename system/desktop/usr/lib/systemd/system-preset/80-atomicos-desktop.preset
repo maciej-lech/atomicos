@@ -1,0 +1,9 @@
+disable sshd.service
+disable sshd.socket
+disable iscsid.socket
+disable iscsiuio.socket
+disable iscsi-starter.service
+disable iscsi-onboot.service
+disable sssd-kcm.socket
+disable sssd-kcm.service
+disable uresourced.service

@@ -42,7 +42,14 @@ jobs:
             echo
             echo '### Terra keys'
             echo '```'
-            for key in system/etc/pki/rpm-gpg/RPM-GPG-KEY-terra*; do
+            for key in system/common/etc/pki/rpm-gpg/RPM-GPG-KEY-terra*; do
+              gpg --show-keys "$key"
+            done
+            echo '```'
+            echo
+            echo '### Fedora GPG keys'
+            echo '```'
+            for key in build/gpg/RPM-GPG-KEY-fedora-*; do
               gpg --show-keys "$key"
             done
             echo '```'

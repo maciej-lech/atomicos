@@ -1,0 +1,23 @@
+#!/usr/bin/bash
+
+set -euo pipefail
+
+STAMP=/var/lib/atomicos-sigpolicy-enforced
+
+status_json="$(bootc status --json)"
+transport="$(jq -r '.spec.image.transport // empty' <<<"$status_json")"
+image="$(jq -r '.spec.image.image // empty' <<<"$status_json")"
+signature="$(jq -r '.spec.image.signature // empty' <<<"$status_json")"
+
+if [[ "$transport" != "registry" || "$image" != ghcr.io/maciej-lech/* ]]; then
+	exit 0
+fi
+
+# Already signed either via bootc spec or the ostree origin file
+if [[ "$signature" == "containerPolicy" ]] || grep -qs '^container-image-reference=ostree-image-signed:' /sysroot/ostree/deploy/*/deploy/*.origin; then
+	touch "$STAMP"
+	exit 0
+fi
+
+bootc switch --mutate-in-place --enforce-container-sigpolicy --transport registry "$image"
+touch "$STAMP"

@@ -1,0 +1,11 @@
+[Unit]
+Description=Enable systemd lingering for provisioned primary user
+After=cloud-final.service systemd-user-sessions.service
+ConditionPathExists=!/var/lib/atomicos-linger-configured
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/atomicos-user-linger
+
+[Install]
+WantedBy=multi-user.target

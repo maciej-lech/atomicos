@@ -146,8 +146,8 @@ terra_install_isolated() {
 
 	if [[ ! -f /etc/yum.repos.d/terra.repo ]]; then
 		echo "Installing vendored Terra repo file and keys (disabled by default)"
-		install -m0644 /ctx/system/etc/yum.repos.d/terra.repo /etc/yum.repos.d/terra.repo
-		install -m0644 -D -t /etc/pki/rpm-gpg /ctx/system/etc/pki/rpm-gpg/RPM-GPG-KEY-terra*
+		install -m0644 /ctx/system/common/etc/yum.repos.d/terra.repo /etc/yum.repos.d/terra.repo
+		install -m0644 -D -t /etc/pki/rpm-gpg /ctx/system/common/etc/pki/rpm-gpg/RPM-GPG-KEY-terra*
 		repo_disable /etc/yum.repos.d/terra.repo
 	fi
 

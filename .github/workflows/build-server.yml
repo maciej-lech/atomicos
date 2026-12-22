@@ -1,0 +1,58 @@
+---
+name: Build server image
+
+on:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - "Containerfile.server"
+      - "build/repo-helpers.sh"
+      - "build/common/**"
+      - "build/server/**"
+      - "build/gpg/**"
+      - "system/common/**"
+      - "system/server/**"
+      - "cosign.pub"
+      - "Justfile"
+      - ".github/cosign/**"
+      - ".github/workflows/build-server.yml"
+      - ".github/workflows/_build-flavor.yml"
+  schedule:
+    - cron: '0 3 * * TUE'
+  push:
+    branches:
+      - master
+    paths:
+      - "Containerfile.server"
+      - "build/repo-helpers.sh"
+      - "build/common/**"
+      - "build/server/**"
+      - "build/gpg/**"
+      - "system/common/**"
+      - "system/server/**"
+      - "cosign.pub"
+      - "Justfile"
+      - ".github/cosign/**"
+      - ".github/workflows/build-server.yml"
+      - ".github/workflows/_build-flavor.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    uses: ./.github/workflows/_build-flavor.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      flavor: server
+      publish_stable: false
+    secrets:
+      SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}

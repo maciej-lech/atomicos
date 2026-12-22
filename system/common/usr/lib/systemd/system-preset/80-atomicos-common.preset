@@ -1,0 +1,6 @@
+disable systemd-homed.service
+disable systemd-homed-activate.service
+disable sssd.service
+disable nfs-client.target
+disable systemd-nsresourced.socket
+disable systemd-mountfsd.socket

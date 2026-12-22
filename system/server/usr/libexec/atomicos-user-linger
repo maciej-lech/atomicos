@@ -1,0 +1,13 @@
+#!/usr/bin/bash
+
+set -euo pipefail
+
+STAMP=/var/lib/atomicos-linger-configured
+
+user="$(getent passwd 1000 | cut -d: -f1 || true)"
+if [[ -z "$user" ]]; then
+	exit 0
+fi
+
+loginctl enable-linger "$user"
+touch "$STAMP"

@@ -1,0 +1,266 @@
+---
+name: Build flavor image (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      flavor:
+        description: "Flavor to build (desktop or server)"
+        required: true
+        type: string
+      publish_stable:
+        description: "Also publish stable, latest, and bare date tags"
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      SIGNING_SECRET:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_DESC: "MLIT Atomic OS"
+  IMAGE_NAME: "${{ github.event.repository.name }}"
+  IMAGE_REGISTRY: "ghcr.io/${{ github.repository_owner }}"
+
+jobs:
+  build_push:
+    name: Build and push (${{ inputs.flavor }})
+    runs-on: ubuntu-26.04
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Prepare environment
+        env:
+          FLAVOR: ${{ inputs.flavor }}
+        run: |
+          case "${FLAVOR}" in
+            desktop | server) ;;
+            *)
+              echo "::error::Unknown flavor '${FLAVOR}'"
+              exit 1
+              ;;
+          esac
+          echo "IMAGE_REGISTRY=${IMAGE_REGISTRY,,}" >> "${GITHUB_ENV}"
+          echo "IMAGE_NAME=${IMAGE_NAME,,}" >> "${GITHUB_ENV}"
+          echo "FLAVOR=${FLAVOR}" >> "${GITHUB_ENV}"
+          echo "CONTAINERFILE=Containerfile.${FLAVOR}" >> "${GITHUB_ENV}"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # Rechunking writes a second full copy of the image. PR builds skip
+      # rechunking: they never push, and it doubles the build time.
+      - name: Maximize build space
+        if: github.event_name != 'pull_request'
+        uses: ublue-os/remove-unwanted-software@695eb75bc387dbcd9685a8e72d23439d8686cba6 # master
+
+      - name: Install just
+        if: github.event_name != 'pull_request'
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=github-releases depName=casey/just
+          just-version: 1.59.0
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          # be careful when upgrading major versions
+          # renovate: datasource=github-releases depName=sigstore/cosign
+          cosign-release: 'v3.1.7'
+
+      # Fail closed: every external image pulled by this flavor must be pinned
+      # by digest and verified against a vendored trust root.
+      - name: Verify source image signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          verify_ref() {
+            local ref="$1"
+            if [[ ! "$ref" =~ @sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::${ref} is not pinned by digest"
+              exit 1
+            fi
+            case "$ref" in
+              quay.io/fedora-atomic-desktops-preview/*)
+                local key=.github/cosign/quay.io-fedora-atomic-desktops-preview.pub
+                echo "Verifying ${ref} with ${key}"
+                cosign verify --key "$key" "$ref" > /dev/null
+                ;;
+              ghcr.io/ublue-os/*)
+                local key=.github/cosign/ghcr.io-ublue-os.pub
+                echo "Verifying ${ref} with ${key}"
+                cosign verify --key "$key" "$ref" > /dev/null
+                ;;
+              quay.io/fedora/fedora-bootc:*)
+                # Fedora does not attach cosign signatures to fedora-bootc on Quay yet;
+                # enforce digest pinning here and verify base RPMs against the vendored
+                # Fedora primary GPG key in build/server/00-verify-base.sh.
+                local fedora_ver="${ref#quay.io/fedora/fedora-bootc:}"
+                fedora_ver="${fedora_ver%%@*}"
+                local fedora_key="build/gpg/RPM-GPG-KEY-fedora-${fedora_ver}-primary"
+                if [[ ! -s "$fedora_key" ]]; then
+                  echo "::error::Missing vendored Fedora GPG key ${fedora_key} for ${ref}"
+                  exit 1
+                fi
+                gpg --show-keys "$fedora_key" > /dev/null
+                echo "Verified digest pin and vendored Fedora GPG key (${fedora_key}) for ${ref}"
+                ;;
+              *)
+                echo "::error::No verification policy configured for ${ref}"
+                exit 1
+                ;;
+            esac
+          }
+
+          mapfile -t stages < <(sed -nE 's/^FROM .* [Aa][Ss] ([^ ]+)$/\1/p' "${CONTAINERFILE}")
+          mapfile -t refs < <(grep -oE '(^FROM |--from=|,from=)[^ ,]+' "${CONTAINERFILE}" | sed -E 's/^(FROM |--from=|,from=)//' | sort -u)
+
+          verified=0
+          for ref in "${refs[@]}"; do
+            if [[ "$ref" == scratch ]] || printf '%s\n' "${stages[@]}" | grep -qxF "$ref"; then
+              continue
+            fi
+            verify_ref "$ref"
+            verified=$((verified + 1))
+          done
+
+          # Server rechunking borrows rpm-ostree from Containerfile.desktop's base-atomic
+          if [[ "${FLAVOR}" == "server" && "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
+            chunker_ref=$(just _chunker-image)
+            verify_ref "$chunker_ref"
+          fi
+
+          if [[ $verified -eq 0 ]]; then
+            echo "::error::No source images found in ${CONTAINERFILE}"
+            exit 1
+          fi
+
+      - name: Get current date
+        id: date
+        run: |
+          echo "date=$(date -u +%Y\-%m\-%d\T%H\:%M\:%S\Z)" >> "${GITHUB_OUTPUT}"
+
+      - name: Image Metadata
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: metadata
+        with:
+          tags: |
+            type=raw,value=${{ inputs.flavor }}
+            type=raw,value=${{ inputs.flavor }}.{{date 'YYYYMMDD'}}
+            type=raw,value=stable,enable=${{ inputs.publish_stable }}
+            type=raw,value=stable.{{date 'YYYYMMDD'}},enable=${{ inputs.publish_stable }}
+            type=raw,value=latest,enable=${{ inputs.publish_stable }}
+            type=raw,value={{date 'YYYYMMDD'}},enable=${{ inputs.publish_stable }}
+            type=sha,prefix=${{ inputs.flavor }}-,enable=${{ github.event_name == 'pull_request' }}
+            type=ref,event=pr,prefix=${{ inputs.flavor }}-
+          labels: |
+            org.opencontainers.image.created=${{ steps.date.outputs.date }}
+            org.opencontainers.image.description=${{ env.IMAGE_DESC }} (${{ inputs.flavor }})
+            org.opencontainers.image.documentation=https://raw.githubusercontent.com/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}/${{ github.sha }}/README.md
+            org.opencontainers.image.source=https://github.com/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}/blob/${{ github.sha }}/${{ env.CONTAINERFILE }}
+            org.opencontainers.image.title=${{ env.IMAGE_NAME }}
+            org.opencontainers.image.url=https://github.com/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}/tree/${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.vendor=${{ github.repository_owner }}
+            org.opencontainers.image.version=${{ inputs.flavor }}.{{date 'YYYYMMDD'}}
+            containers.bootc=1
+          sep-tags: " "
+          sep-annotations: " "
+
+      # Mirrors (RPM Fusion, Terra) flake on GitHub runners: retry the build up
+      # to 3 times, each attempt runs only if the previous one failed. PRs get
+      # one attempt so a real failure goes red fast
+      - name: Build Image
+        id: build_image
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
+        uses: redhat-actions/buildah-build@fe349219661724c38ee6c7c550cf888f5516b32e # v3
+        with: &build_image_with
+          containerfiles: |
+            ./${{ env.CONTAINERFILE }}
+          image: ${{ env.IMAGE_NAME }}
+          tags: ${{ inputs.flavor }}
+          labels: ${{ steps.metadata.outputs.labels }}
+          oci: false
+
+      - name: Build Image (attempt 2)
+        id: build_image_2
+        if: github.event_name != 'pull_request' && steps.build_image.outcome == 'failure'
+        continue-on-error: true
+        uses: redhat-actions/buildah-build@fe349219661724c38ee6c7c550cf888f5516b32e # v3
+        with: *build_image_with
+
+      - name: Build Image (attempt 3)
+        if: github.event_name != 'pull_request' && steps.build_image_2.outcome == 'failure'
+        uses: redhat-actions/buildah-build@fe349219661724c38ee6c7c550cf888f5516b32e # v3
+        with: *build_image_with
+
+      # Split into package-based layers so clients download only what changed
+      - name: Rechunk Image
+        if: github.event_name != 'pull_request'
+        run: just rechunk "${FLAVOR}" "${IMAGE_NAME}" "${FLAVOR}"
+
+      - name: Tag for registry
+        env:
+          TAGS: ${{ steps.metadata.outputs.tags }}
+        run: |
+          for tag in ${TAGS}; do
+            podman tag "${IMAGE_NAME}:${FLAVOR}" "${IMAGE_NAME}:${tag}"
+          done
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The first push of a tag drops the rechunker's layer annotations, so it
+      # gets a different (unsigned) digest. Pushing twice makes all tags match.
+      # https://github.com/containers/podman/issues/27796
+      - name: Push To GHCR
+        if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        id: push
+        env:
+          TAGS: ${{ steps.metadata.outputs.tags }}
+        run: |
+          digest_file="$(mktemp)"
+          for tag in ${TAGS}; do
+            for _ in 1 2; do
+              podman push --digestfile "${digest_file}" "${IMAGE_NAME}:${tag}" "${IMAGE_REGISTRY}/${IMAGE_NAME}:${tag}"
+            done
+          done
+          echo "digest=$(cat "${digest_file}")" >> "${GITHUB_OUTPUT}"
+
+      - name: Sign container image
+        if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        # bootc/skopeo only read the legacy `sha256-<digest>.sig` tag; cosign v3
+        # defaults to the new bundle format stored as an OCI referrer. Both flags
+        # are required: without them v3 breaks verification on clients.
+        # https://github.com/containers/container-libs/issues/388
+        # https://github.com/coreos/rpm-ostree/issues/5509
+        run: cosign sign -y --new-bundle-format=false --use-signing-config=false --key env://COSIGN_PRIVATE_KEY "${IMAGE_REGISTRY}/${IMAGE_NAME}@${DIGEST}"
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+
+      # cosign verify accepts either signature format, but bootc/skopeo only read
+      # the legacy simple-signing `sha256-<digest>.sig` tag, so check it directly
+      - name: Verify published image signature
+        if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          image="${IMAGE_REGISTRY}/${IMAGE_NAME}"
+          cosign verify --key cosign.pub "${image}@${DIGEST}" > /dev/null
+          skopeo inspect --raw "docker://${image}:${DIGEST/:/-}.sig" \
+            | jq -e '.layers[] | select(.mediaType == "application/vnd.dev.cosign.simplesigning.v1+json")' > /dev/null

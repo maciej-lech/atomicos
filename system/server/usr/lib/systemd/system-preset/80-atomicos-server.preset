@@ -1,0 +1,9 @@
+enable sshd.service
+enable qemu-guest-agent.service
+enable cloud-init-local.service
+enable cloud-init-main.service
+enable cloud-init-network.service
+enable cloud-config.service
+enable cloud-final.service
+enable atomicos-enforce-sigpolicy.service
+enable atomicos-user-linger.service

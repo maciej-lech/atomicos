@@ -1,9 +1,10 @@
 export image_name := env("IMAGE_NAME", "atomicos")
-export default_tag := env("DEFAULT_TAG", "stable")
+export default_flavor := env("DEFAULT_FLAVOR", "desktop")
 export image_registry := env("IMAGE_REGISTRY", "ghcr.io/maciej-lech")
 export bib_image := env("BIB_IMAGE", "ghcr.io/osbuild/bootc-image-builder:latest@sha256:83e1675a3970f7192f73613ddaf7e8654da5b333beaeebb0b1f6bccf21e417ce")
 export qemu_image := env("QEMU_IMAGE", "ghcr.io/qemus/qemu:7.50@sha256:e7f6fda52503a546fd649670ba46e4bc23dc6dcef275bc3fac48877fbbc430df")
-brewfile := "system/usr/share/atomicos/Brewfile"
+brewfile_common := "system/common/usr/share/atomicos/Brewfile"
+brewfile_desktop := "system/desktop/usr/share/atomicos/Brewfile.desktop"
 brew_dump_flags := "--no-describe --no-vscode --no-go --no-cargo --no-uv --no-npm --no-krew"
 
 alias build-vm := build-qcow2
@@ -25,27 +26,77 @@ clean:
     rm -f output.env
     rm -rf output/
 
-# This Justfile recipe builds a container image using Podman.
-#
-# Arguments:
-#   $target_image - The tag you want to apply to the image (default: $image_name).
-#   $tag - The tag for the image (default: $default_tag).
-#
-# The script constructs the version string using the tag and the current date.
-# If the git working directory is clean, it also includes the short SHA of the current HEAD.
-#
-# just build $target_image $tag
-#
-# Example usage:
-#   just build aurora lts
-#
-# This will build an image 'aurora:lts' with DX and GDX enabled.
-#
-
-# Build the image using the specified parameters
-build $target_image=image_name $tag=default_tag:
+# Validate flavor name (desktop or server)
+[private]
+_check-flavor $flavor:
     #!/usr/bin/env bash
+    set -euo pipefail
+    case "${flavor}" in
+        desktop | server) ;;
+        *)
+            echo "ERROR: unknown flavor '${flavor}' (expected 'desktop' or 'server')" >&2
+            exit 1
+            ;;
+    esac
 
+# Create a throwaway local cloud-init NoCloud seed ISO for testing the server VM
+[private]
+_make-cloud-init-seed $out_iso:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    seed_dir=$(mktemp -p "${PWD}" -d -t _build-seed.XXXXXXXXXX)
+    trap 'rm -rf "${seed_dir}"' EXIT
+
+    cat >"${seed_dir}/meta-data" <<'EOF'
+    instance-id: atomicos-server-local
+    local-hostname: atomicos-server
+    EOF
+
+    {
+        cat <<'EOF'
+    #cloud-config
+    users:
+      - name: admin
+        groups: [wheel]
+        sudo: ALL=(ALL) NOPASSWD:ALL
+        shell: /usr/bin/fish
+        lock_passwd: false
+        plain_text_passwd: atomicos
+    EOF
+        shopt -s nullglob
+        keys=("${HOME}"/.ssh/id_*.pub)
+        shopt -u nullglob
+        if ((${#keys[@]} > 0)); then
+            echo "    ssh_authorized_keys:"
+            for pub in "${keys[@]}"; do
+                echo "      - $(cat "${pub}")"
+            done
+        fi
+        cat <<'EOF'
+    ssh_pwauth: true
+    EOF
+    } >"${seed_dir}/user-data"
+
+    if command -v mkisofs >/dev/null; then
+        mkisofs -output "${out_iso}" -volid CIDATA -joliet -rock "${seed_dir}/user-data" "${seed_dir}/meta-data"
+    elif command -v genisoimage >/dev/null; then
+        genisoimage -output "${out_iso}" -volid CIDATA -joliet -rock "${seed_dir}/user-data" "${seed_dir}/meta-data"
+    elif command -v xorriso >/dev/null; then
+        xorriso -as mkisofs -output "${out_iso}" -volid CIDATA -joliet -rock "${seed_dir}/user-data" "${seed_dir}/meta-data"
+    else
+        echo "ERROR: mkisofs, genisoimage, or xorriso is required to build the local cloud-init seed ISO" >&2
+        exit 1
+    fi
+
+# Build the container image for the specified flavor (desktop or server)
+build $flavor=default_flavor $target_image=image_name $tag="": (_check-flavor flavor)
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    tag="${tag:-${flavor}}"
+    # Avoid rootless podman bind-mounting host NOTIFY_SOCKET into /run/user/<uid>,
+    # which leaves an empty mountpoint that fails `bootc container lint --fatal-warnings`.
+    unset NOTIFY_SOCKET
     BUILD_ARGS=()
     if [[ -z "$(git status -s)" ]]; then
         BUILD_ARGS+=("--build-arg" "SHA_HEAD_SHORT=$(git rev-parse --short HEAD)")
@@ -54,20 +105,46 @@ build $target_image=image_name $tag=default_tag:
     podman build \
         "${BUILD_ARGS[@]}" \
         --pull=newer \
+        -f "Containerfile.${flavor}" \
         --tag "${target_image}:${tag}" \
         .
 
+# Print the pinned base-atomic image used as rpm-ostree chunker for server
+[private]
+_chunker-image:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ref="$(sed -nE 's/^FROM (quay\.io\/fedora-atomic-desktops-preview\/base-atomic:[^ ]+).*/\1/p' Containerfile.desktop)"
+    if [[ -z "${ref}" ]]; then
+        echo "ERROR: could not find base-atomic chunker reference in Containerfile.desktop" >&2
+        exit 1
+    fi
+    echo "${ref}"
+
 # Split the image into package-based layers for smaller delta updates
-rechunk $target_image=image_name $tag=default_tag:
+rechunk $flavor=default_flavor $target_image=image_name $tag="": (_check-flavor flavor)
     #!/usr/bin/env bash
     set -xeuo pipefail
 
-    # The image itself ships rpm-ostree, so it doubles as the chunker
+    tag="${tag:-${flavor}}"
     GRAPHROOT="$(podman info --format '{{ '{{.Store.GraphRoot}}' }}')"
 
     # 90-cleanup.sh empties /var, but rpm-ostree needs a disk-backed /var/tmp
     VARTMP="$(mktemp -p "${PWD}" -d -t _build-rechunk.XXXXXXXXXX)"
     trap 'podman unshare rm -rf "${VARTMP}"' EXIT
+
+    # Desktop ships rpm-ostree itself; server uses fedora-bootc without rpm-ostree,
+    # so borrow rpm-ostree from the pinned base-atomic image in Containerfile.desktop.
+    case "${flavor}" in
+        desktop)
+            chunker_image="localhost/${target_image}:${tag}"
+            chunker_pull="never"
+            ;;
+        server)
+            chunker_image="$(just _chunker-image)"
+            chunker_pull="missing"
+            ;;
+    esac
 
     # build-chunked-oci drops the source labels; carry them over except the
     # content hashes it regenerates
@@ -76,13 +153,13 @@ rechunk $target_image=image_name $tag=default_tag:
       | select(.key | IN("ostree.commit", "ostree.final-diffid", "rpmostree.inputhash") | not)
       | "--label=\(.key)=\(.value)"')
 
-    podman run --rm --pull=never --privileged \
+    podman run --rm --pull="${chunker_pull}" --privileged \
       --mount=type=image,src="${target_image}:${tag}",target=/rpm-ostree \
       --mount=type=bind,src="${VARTMP}",target=/var/tmp,rw \
       --mount=type=bind,src="${GRAPHROOT}",target=/run/host-container-storage,rw \
       --mount=type=tmpfs,target=/run/rpm-ostree-storage \
       --entrypoint /usr/bin/rpm-ostree \
-      "localhost/${target_image}:${tag}" \
+      "${chunker_image}" \
       compose build-chunked-oci \
       --max-layers 127 \
       --format-version=2 \
@@ -91,93 +168,104 @@ rechunk $target_image=image_name $tag=default_tag:
       "${LABELS[@]}" \
       --output "containers-storage:[overlay@/run/host-container-storage+/run/rpm-ostree-storage]localhost/${target_image}:${tag}"
 
-# Command: _rootful_load_image
-# Description: This script checks if the current user is root or running under sudo. If not, it attempts to resolve the image tag using podman inspect.
-#              If the image is found, it loads it into rootful podman. If only rootful podman has it (e.g. from
-#              `bootc image copy-to-storage`), it is used as is. Otherwise it pulls it from the repository.
-#
-# Parameters:
-#   $target_image - The name of the target image to be loaded or pulled.
-#   $tag - The tag of the target image to be loaded or pulled. Default is 'default_tag'.
-#
-# Example usage:
-#   _rootful_load_image my_image latest
-#
-# Steps:
-# 1. Check if the script is already running as root or under sudo.
-# 2. Check if target image is in the non-root podman container storage)
-# 3. If the image is found, load it into rootful podman using podman scp.
-# 4. If only rootful podman has the image, use it as is.
-# 5. Otherwise, pull it from the remote repository into rootful podman.
-
-_rootful_load_image $target_image=image_name $tag=default_tag:
+# Load image into rootful podman storage if needed
+[private]
+_rootful_load_image $target_image $tag:
     #!/usr/bin/bash
     set -eoux pipefail
 
-    # Cache sudo credentials for subsequent commands
     sudo -v
 
-    # Check if already running as root or under sudo
     if [[ -n "${SUDO_USER:-}" || "${UID}" -eq "0" ]]; then
         echo "Already root or running under sudo, no need to load image from user podman."
         exit 0
     fi
 
     if podman image exists "${target_image}:${tag}"; then
-        # If the image is found, load it into rootful podman
         USER_IMG_ID=$(podman images -q "${target_image}:${tag}")
         ID=$(sudo podman images -q "${target_image}:${tag}")
         if [[ "$ID" != "$USER_IMG_ID" ]]; then
-            # If the image ID is not found or different from user, copy the image from user podman to root podman
             COPYTMP=$(mktemp -p "${PWD}" -d -t _build_podman_scp.XXXXXXXXXX)
-            sudo TMPDIR=${COPYTMP} podman image scp ${UID}@localhost::"${target_image}:${tag}" root@localhost::"${target_image}:${tag}"
+            sudo TMPDIR="${COPYTMP}" podman image scp "${UID}@localhost::${target_image}:${tag}" "root@localhost::${target_image}:${tag}"
             rm -rf "${COPYTMP}"
         fi
     elif sudo podman image exists "${target_image}:${tag}"; then
         echo "Image only in rootful podman, using it as is."
     else
-        # If the image is not found, pull it from the repository
         sudo podman pull "${target_image}:${tag}"
     fi
 
-# Build a bootc bootable image using Bootc Image Builder (BIB)
-# Converts a container image to a bootable image
-# Parameters:
-#   target_image: The name of the image to build (ex. localhost/fedora)
-#   tag: The tag of the image to build (ex. latest)
-#   type: The type of image to build (ex. qcow2, raw, iso)
-#   config: The configuration file to use for the build (default: iso/disk.toml)
+# Validate flavor name and image type combination
+[private]
+_check-flavor-type $flavor $type: (_check-flavor flavor)
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "${flavor}:${type}" in
+        desktop:iso | desktop:qcow2 | desktop:raw | server:qcow2 | server:raw) ;;
+        server:iso)
+            echo "ERROR: 'iso' images are not supported for the 'server' flavor; use 'qcow2'" >&2
+            exit 1
+            ;;
+        *)
+            echo "ERROR: unsupported flavor/type combination '${flavor}:${type}'" >&2
+            exit 1
+            ;;
+    esac
 
-# Example: just _rebuild-bib localhost/fedora latest qcow2 iso/disk.toml
-_build-bib $target_image $tag $type $config: (_rootful_load_image target_image tag)
+# Build a bootc bootable image using Bootc Image Builder (BIB)
+[private]
+_build-bib $flavor $target_image $tag $type: (_check-flavor-type flavor type)
     #!/usr/bin/env bash
     set -euo pipefail
 
-    # Cache sudo credentials for subsequent commands
+    tag="${tag:-${flavor}}"
+
+    case "${flavor}:${type}" in
+        desktop:iso)
+            rootfs="btrfs"
+            config="images/desktop/iso.toml"
+            use_registry_origin=1
+            ;;
+        desktop:qcow2 | desktop:raw)
+            rootfs="btrfs"
+            config="images/desktop/disk.toml"
+            use_registry_origin=0
+            ;;
+        server:qcow2 | server:raw)
+            rootfs="ext4"
+            config="images/server/disk.toml"
+            use_registry_origin=1
+            ;;
+    esac
+
+    just _rootful_load_image "${target_image}" "${tag}"
     sudo -v
 
     args="--type ${type} "
     args+="--use-librepo=True "
-    args+="--rootfs=btrfs"
+    args+="--rootfs=${rootfs}"
 
     BUILDTMP=$(mktemp -p "${PWD}" -d -t _build-bib.XXXXXXXXXX)
     trap 'sudo rm -rf "${BUILDTMP}"' EXIT
     mkdir "${BUILDTMP}/output"
 
     # BIB records the bootc origin from the image reference it is given, so an
-    # ISO built from the local tag would install a system tracking localhost/.
-    # The ISO kickstart switches that same reference to a signature-enforced one.
+    # ISO or server disk image built from a local tag would track localhost/.
     build_image="${target_image}:${tag}"
     config_file="${PWD}/${config}"
-    if [[ "${type}" == "iso" ]]; then
+    if ((use_registry_origin)); then
         build_image="${image_registry}/${image_name}:${tag}"
-        sudo podman tag "${target_image}:${tag}" "${build_image}"
+        if [[ "${target_image}:${tag}" != "${build_image}" ]]; then
+            sudo podman tag "${target_image}:${tag}" "${build_image}"
+        fi
+    fi
+    if [[ "${type}" == "iso" ]]; then
         if ! grep -q '@IMAGE_REF@' "${config}"; then
             echo "ERROR: ${config} lacks the @IMAGE_REF@ sigpolicy switch; installs would skip signature checks" >&2
             exit 1
         fi
         config_file="${BUILDTMP}/config.toml"
-        sed "s|@IMAGE_REF@|${build_image}|g" "${config}" > "${config_file}"
+        sed "s|@IMAGE_REF@|${build_image}|g" "${config}" >"${config_file}"
     fi
 
     sudo podman run \
@@ -192,46 +280,41 @@ _build-bib $target_image $tag $type $config: (_rootful_load_image target_image t
       ${args} \
       "${build_image}"
 
-    mkdir -p output
-    sudo cp -af "${BUILDTMP}"/output/* output/
-    sudo chown -R "$(id -u):$(id -g)" output/
+    mkdir -p "output/${flavor}"
+    sudo cp -af "${BUILDTMP}"/output/* "output/${flavor}/"
+    sudo chown -R "$(id -u):$(id -g)" "output/${flavor}/"
 
-# Podman builds the image from the Containerfile and creates a bootable image
-# Parameters:
-#   target_image: The name of the image to build (ex. localhost/fedora)
-#   tag: The tag of the image to build (ex. latest)
-#   type: The type of image to build (ex. qcow2, raw, iso)
-#   config: The configuration file to use for the build (deafult: iso/disk.toml)
-
-# Example: just _rebuild-bib localhost/fedora latest qcow2 iso/disk.toml
-_rebuild-bib $target_image $tag $type $config: (build target_image tag) && (_build-bib target_image tag type config)
+# Build container image and convert it to a bootable disk/ISO image
+[private]
+_rebuild-bib $flavor $target_image $tag $type: (_check-flavor-type flavor type) (build flavor target_image tag) && (_build-bib flavor target_image tag type)
 
 # Build a QCOW2 virtual machine image
-[group('Build Virtal Machine Image')]
-build-qcow2 $target_image=("localhost/" + image_name) $tag=default_tag: && (_build-bib target_image tag "qcow2" "iso/disk.toml")
+[group('Build Virtual Machine Image')]
+build-qcow2 $flavor=default_flavor $target_image=("localhost/" + image_name) $tag="": && (_build-bib flavor target_image tag "qcow2")
 
 # Build a RAW virtual machine image
-[group('Build Virtal Machine Image')]
-build-raw $target_image=("localhost/" + image_name) $tag=default_tag: && (_build-bib target_image tag "raw" "iso/disk.toml")
+[group('Build Virtual Machine Image')]
+build-raw $flavor=default_flavor $target_image=("localhost/" + image_name) $tag="": && (_build-bib flavor target_image tag "raw")
 
-# Build an ISO virtual machine image
-[group('Build Virtal Machine Image')]
-build-iso $target_image=("localhost/" + image_name) $tag=default_tag: && (_build-bib target_image tag "iso" "iso/iso.toml")
+# Build an ISO installer image (desktop only)
+[group('Build Virtual Machine Image')]
+build-iso $flavor=default_flavor $target_image=("localhost/" + image_name) $tag="": && (_build-bib flavor target_image tag "iso")
 
 # Rebuild a QCOW2 virtual machine image
-[group('Build Virtal Machine Image')]
-rebuild-qcow2 $target_image=("localhost/" + image_name) $tag=default_tag: && (_rebuild-bib target_image tag "qcow2" "iso/disk.toml")
+[group('Build Virtual Machine Image')]
+rebuild-qcow2 $flavor=default_flavor $target_image=("localhost/" + image_name) $tag="": && (_rebuild-bib flavor target_image tag "qcow2")
 
 # Rebuild a RAW virtual machine image
-[group('Build Virtal Machine Image')]
-rebuild-raw $target_image=("localhost/" + image_name) $tag=default_tag: && (_rebuild-bib target_image tag "raw" "iso/disk.toml")
+[group('Build Virtual Machine Image')]
+rebuild-raw $flavor=default_flavor $target_image=("localhost/" + image_name) $tag="": && (_rebuild-bib flavor target_image tag "raw")
 
-# Rebuild an ISO virtual machine image
-[group('Build Virtal Machine Image')]
-rebuild-iso $target_image=("localhost/" + image_name) $tag=default_tag: && (_rebuild-bib target_image tag "iso" "iso/iso.toml")
+# Rebuild an ISO installer image (desktop only)
+[group('Build Virtual Machine Image')]
+rebuild-iso $flavor=default_flavor $target_image=("localhost/" + image_name) $tag="": && (_rebuild-bib flavor target_image tag "iso")
 
-# Run a virtual machine with the specified image type and configuration
-_run-vm $target_image $tag $type $config:
+# Run a virtual machine with the specified flavor and image type
+[private]
+_run-vm $flavor $target_image $tag $type: (_check-flavor-type flavor type)
     #!/usr/bin/bash
     set -eoux pipefail
 
@@ -239,9 +322,9 @@ _run-vm $target_image $tag $type $config:
     # Disk images boot with -snapshot so the guest never writes to the build
     # artifact; the ISO installs onto the container's throwaway disk.
     case "${type}" in
-        qcow2) image_file="output/qcow2/disk.qcow2"; boot_mount="/boot.qcow2"; qemu_args="-snapshot" ;;
-        raw) image_file="output/image/disk.raw"; boot_mount="/boot.img"; qemu_args="-snapshot" ;;
-        iso) image_file="output/bootiso/install.iso"; boot_mount="/boot.iso"; qemu_args="" ;;
+        qcow2) image_file="output/${flavor}/qcow2/disk.qcow2"; boot_mount="/boot.qcow2"; qemu_args="-snapshot" ;;
+        raw) image_file="output/${flavor}/image/disk.raw"; boot_mount="/boot.img"; qemu_args="-snapshot" ;;
+        iso) image_file="output/${flavor}/bootiso/install.iso"; boot_mount="/boot.iso"; qemu_args="" ;;
         *) echo "ERROR: unknown image type '${type}' (expected qcow2, raw or iso)" >&2; exit 1 ;;
     esac
 
@@ -254,20 +337,17 @@ _run-vm $target_image $tag $type $config:
         exit 1
     fi
 
-    # Build the image if it does not exist
     if [[ ! -f "${image_file}" ]]; then
-        just "build-${type}" "$target_image" "$tag"
+        just "build-${type}" "${flavor}" "${target_image}" "${tag}"
     fi
 
-    # Determine an available port to use
     port=8006
-    while grep -q :${port} <<< $(ss -tunalp); do
-        port=$(( port + 1 ))
+    while grep -q ":${port}" < <(ss -tunalp); do
+        port=$((port + 1))
     done
     echo "Using Port: ${port}"
     echo "Connect to http://localhost:${port}"
 
-    # Set up the arguments for running the VM
     run_args=()
     run_args+=(--rm --privileged)
     run_args+=(--publish "127.0.0.1:${port}:8006")
@@ -276,38 +356,51 @@ _run-vm $target_image $tag $type $config:
     run_args+=(--env "DISK_SIZE=64G")
     run_args+=(--env "BOOT_MODE=uefi")
     run_args+=(--env "TPM=Y")
-    run_args+=(--env "GPU=Y")
-    [[ -n "${qemu_args}" ]] && run_args+=(--env "ARGUMENTS=${qemu_args}")
     run_args+=(--device=/dev/kvm)
     run_args+=(--volume "${PWD}/${image_file}:${boot_mount}")
+
+    seed_tmp=""
+    cleanup() {
+        [[ -n "${seed_tmp}" ]] && rm -rf "${seed_tmp}"
+    }
+    trap cleanup EXIT
+
+    if [[ "${flavor}" == "server" ]]; then
+        seed_tmp=$(mktemp -p "${PWD}" -d -t _build-vm-seed.XXXXXXXXXX)
+        just _make-cloud-init-seed "${seed_tmp}/seed.iso"
+        run_args+=(--volume "${seed_tmp}/seed.iso:/seed.iso:ro")
+        qemu_args="${qemu_args} -drive file=/seed.iso,media=cdrom,readonly=on"
+    else
+        run_args+=(--env "GPU=Y")
+    fi
+
+    [[ -n "${qemu_args}" ]] && run_args+=(--env "ARGUMENTS=${qemu_args}")
     run_args+=("${qemu_image}")
 
-    # Run the VM and open the browser to connect
-    (sleep 30 && xdg-open http://localhost:"$port") &
+    (sleep 30 && xdg-open "http://localhost:${port}") &
     podman run "${run_args[@]}"
 
 # Run a virtual machine from a QCOW2 image
-[group('Run Virtal Machine')]
-run-vm-qcow2 $target_image=("localhost/" + image_name) $tag=default_tag: && (_run-vm target_image tag "qcow2" "iso/disk.toml")
+[group('Run Virtual Machine')]
+run-vm-qcow2 $flavor=default_flavor $target_image=("localhost/" + image_name) $tag="": && (_run-vm flavor target_image tag "qcow2")
 
 # Run a virtual machine from a RAW image
-[group('Run Virtal Machine')]
-run-vm-raw $target_image=("localhost/" + image_name) $tag=default_tag: && (_run-vm target_image tag "raw" "iso/disk.toml")
+[group('Run Virtual Machine')]
+run-vm-raw $flavor=default_flavor $target_image=("localhost/" + image_name) $tag="": && (_run-vm flavor target_image tag "raw")
 
-# Run a virtual machine from an ISO
-[group('Run Virtal Machine')]
-run-vm-iso $target_image=("localhost/" + image_name) $tag=default_tag: && (_run-vm target_image tag "iso" "iso/iso.toml")
+# Run a virtual machine from an ISO (desktop only)
+[group('Run Virtual Machine')]
+run-vm-iso $flavor=default_flavor $target_image=("localhost/" + image_name) $tag="": && (_run-vm flavor target_image tag "iso")
 
 # Run a virtual machine from a QCOW2 or RAW image using systemd-vmspawn
-[group('Run Virtal Machine')]
-spawn-vm rebuild="0" type="qcow2" ram="6G":
+[group('Run Virtual Machine')]
+spawn-vm $flavor=default_flavor rebuild="0" type="qcow2" ram="6G": (_check-flavor flavor)
     #!/usr/bin/env bash
-
     set -euo pipefail
 
     case "{{ type }}" in
-        qcow2) image_file="output/qcow2/disk.qcow2" ;;
-        raw) image_file="output/image/disk.raw" ;;
+        qcow2) image_file="output/${flavor}/qcow2/disk.qcow2" ;;
+        raw) image_file="output/${flavor}/image/disk.raw" ;;
         *) echo "ERROR: spawn-vm boots qcow2 or raw disk images; use 'just run-vm-iso' for an ISO" >&2; exit 1 ;;
     esac
 
@@ -327,10 +420,10 @@ spawn-vm rebuild="0" type="qcow2" ram="6G":
     fi
 
     if [[ "{{ rebuild }}" == 1 ]]; then
-        echo "Rebuilding the {{ type }} image"
-        just "rebuild-{{ type }}"
+        echo "Rebuilding the ${flavor} {{ type }} image"
+        just "rebuild-{{ type }}" "${flavor}"
     elif [[ ! -f "${image_file}" ]]; then
-        just "build-{{ type }}"
+        just "build-{{ type }}" "${flavor}"
     fi
 
     # vmspawn only accepts raw images and writes to them, so boot a scratch copy
@@ -338,18 +431,27 @@ spawn-vm rebuild="0" type="qcow2" ram="6G":
     trap 'rm -rf "${SCRATCH}"' EXIT
     qemu-img convert -p -f "{{ type }}" -O raw "${image_file}" "${SCRATCH}/disk.raw"
 
-    systemd-vmspawn \
-      -M "bootc-image" \
-      --console=gui \
-      --cpus=2 \
-      --ram=$(echo {{ ram }}| /usr/bin/numfmt --from=iec) \
-      --network-user-mode \
-      --vsock=false --pass-ssh-key=false \
-      -i "${SCRATCH}/disk.raw"
+    vmspawn_args=(
+        -M "bootc-${flavor}"
+        --cpus=2
+        --ram="$(/usr/bin/numfmt --from=iec <<<"{{ ram }}")"
+        --network-user-mode
+        --vsock=false
+        --pass-ssh-key=false
+        -i "${SCRATCH}/disk.raw"
+    )
+    if [[ "${flavor}" == "server" ]]; then
+        just _make-cloud-init-seed "${SCRATCH}/seed.iso"
+        vmspawn_args+=(--console=interactive --extra-drive="raw:scsi-cd:${SCRATCH}/seed.iso")
+    else
+        vmspawn_args+=(--console=gui)
+    fi
 
-# Compare Brewfile with installed packages: missing (listed, not installed) and extra (installed, not listed)
+    systemd-vmspawn "${vmspawn_args[@]}"
+
+# Compare Brewfile with installed packages for the specified flavor
 [group('Apps')]
-apps-diff:
+apps-diff $flavor=default_flavor: (_check-flavor flavor)
     #!/usr/bin/env bash
     set -euo pipefail
     export LC_ALL=C
@@ -359,11 +461,18 @@ apps-diff:
     }
     err=$(mktemp)
     trap 'rm -f "$err"' EXIT
-    if ! installed=$(brew bundle dump {{ brew_dump_flags }} --file=- 2>"$err" | sort); then
+    dump_flags="{{ brew_dump_flags }}"
+    if [[ "${flavor}" == "server" ]]; then
+        dump_flags+=" --no-cask --no-flatpak"
+        listed=$(sort "{{ brewfile_common }}")
+    else
+        listed=$(sort -u "{{ brewfile_common }}" "{{ brewfile_desktop }}")
+    fi
+    # shellcheck disable=SC2086
+    if ! installed=$(brew bundle dump ${dump_flags} --file=- 2>"$err" | sort); then
         cat "$err" >&2
         exit 1
     fi
-    listed=$(sort {{ brewfile }})
     section "Missing (listed, not installed)" "$(comm -23 <(echo "$listed") <(echo "$installed"))"
     echo
     section "Extra (installed, not listed)" "$(comm -13 <(echo "$listed") <(echo "$installed"))"
@@ -373,13 +482,13 @@ apps-diff:
 apps-dump:
     @brew bundle dump {{ brew_dump_flags }} --file=-
 
-# Refresh vendored Flathub descriptor, Terra repo, Terra keys and source image cosign keys from upstream; review the git diff, these are trust roots
+# Refresh vendored Flathub descriptor, Terra repo, Terra/Fedora GPG keys and source image cosign keys
 update-vendored:
     #!/usr/bin/env bash
     set -euo pipefail
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
-    keydir=system/etc/pki/rpm-gpg
+    keydir=system/common/etc/pki/rpm-gpg
 
     curl -fsSL -o "$tmp/flathub.flatpakrepo" https://dl.flathub.org/repo/flathub.flatpakrepo
 
@@ -394,7 +503,12 @@ update-vendored:
     fi
 
     # Terra signs each Fedora release with its own key; vendor current and next so a rebase works
-    fedora=$(sed -nE 's/^FROM .*base-atomic:([0-9]+)@.*/\1/p' Containerfile)
+    fedora=$(sed -nE 's/^FROM .*base-atomic:([0-9]+)@.*/\1/p' Containerfile.desktop)
+    server_fedora=$(sed -nE 's/^FROM .*fedora-bootc:([0-9]+)@.*/\1/p' Containerfile.server)
+    if [[ "$fedora" != "$server_fedora" ]]; then
+        echo "Fedora version mismatch: Containerfile.desktop ($fedora) vs Containerfile.server ($server_fedora)" >&2
+        exit 1
+    fi
     mkdir "$tmp/keys"
     for release in "$fedora" "$((fedora + 1))"; do
         key="RPM-GPG-KEY-terra$release"
@@ -408,6 +522,12 @@ update-vendored:
         fi
     done
 
+    # Fedora primary key for verifying fedora-bootc base RPMs at build time
+    mkdir "$tmp/fedora-gpg"
+    fedora_key="RPM-GPG-KEY-fedora-${fedora}-primary"
+    curl -fsSL -o "$tmp/fedora-gpg/$fedora_key" "https://src.fedoraproject.org/rpms/fedora-repos/raw/f${fedora}/f/${fedora_key}"
+    gpg --show-keys "$tmp/fedora-gpg/$fedora_key" >/dev/null
+
     # Keys CI verifies Containerfile source images against
     mkdir "$tmp/cosign"
     curl -fsSL -o "$tmp/cosign/quay.io-fedora-atomic-desktops-preview.pub" https://forge.fedoraproject.org/atomic-desktops/bootc-preview/raw/branch/main/quay.io-fedora-atomic-desktops-preview.pub
@@ -416,13 +536,15 @@ update-vendored:
         openssl pkey -pubin -in "$key" -noout
     done
 
-    install -m0644 "$tmp/flathub.flatpakrepo" system/etc/flatpak/remotes.d/flathub.flatpakrepo
-    install -m0644 "$tmp/terra.repo" system/etc/yum.repos.d/terra.repo
+    install -m0644 "$tmp/flathub.flatpakrepo" system/desktop/etc/flatpak/remotes.d/flathub.flatpakrepo
+    install -m0644 "$tmp/terra.repo" system/common/etc/yum.repos.d/terra.repo
     rm -f "$keydir"/RPM-GPG-KEY-terra*
     install -m0644 -D -t "$keydir" "$tmp/keys"/*
+    rm -f build/gpg/RPM-GPG-KEY-fedora-*
+    install -m0644 -D -t build/gpg "$tmp/fedora-gpg"/*
     rm -f .github/cosign/*.pub
-    install -m0644 -D -t .github/cosign "$tmp/cosign"/*.pub
-    git status --short system/etc .github/cosign
+    install -m0644 -D -t .github/cosign "$tmp/cosign"/*
+    git status --short system/common/etc system/desktop/etc build/gpg .github/cosign
 
 # List shell scripts git tracks: *.sh plus sh/bash shebang scripts under build/ and system/
 shell-sources:
@@ -450,7 +572,7 @@ lint:
     mapfile -t sources < <(just shell-sources)
     shellcheck -x "${sources[@]}"
     if command -v hadolint &> /dev/null; then
-        hadolint --config .github/hadolint.yaml Containerfile
+        hadolint --config .github/hadolint.yaml Containerfile.desktop Containerfile.server
     else
         echo "hadolint not found, skipping Containerfile lint"
     fi

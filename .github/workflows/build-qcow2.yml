@@ -1,0 +1,93 @@
+---
+name: Build Server QCOW2 Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "GHCR server image tag to convert into a QCOW2 image"
+        required: false
+        default: "server"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build_qcow2:
+    name: Build server QCOW2
+    runs-on: ubuntu-26.04
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Maximize build space
+        uses: ublue-os/remove-unwanted-software@695eb75bc387dbcd9685a8e72d23439d8686cba6 # master
+
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=github-releases depName=casey/just
+          just-version: 1.59.0
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          # renovate: datasource=github-releases depName=sigstore/cosign
+          cosign-release: 'v3.1.7'
+
+      - name: Verify signed server image and build QCOW2
+        env:
+          IMAGE_NAME: ${{ github.event.repository.name }}
+          IMAGE_REGISTRY: ghcr.io/${{ github.repository_owner }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          tag="${TAG:-server}"
+          if [[ ! "${tag}" =~ ^server(\.[0-9]{8})?$ ]]; then
+            echo "::error::Tag '${tag}' is not a valid server tag (expected 'server' or 'server.YYYYMMDD')"
+            exit 1
+          fi
+
+          registry="${IMAGE_REGISTRY,,}"
+          name="${IMAGE_NAME,,}"
+          image="${registry}/${name}"
+          image_ref="${image}:${tag}"
+
+          # Resolve and verify by immutable digest so pull cannot drift from what cosign verified
+          echo "Verifying ${image_ref} against cosign.pub"
+          digest=$(cosign verify --key cosign.pub "${image_ref}" | jq -er '.[0].critical.image."docker-manifest-digest"')
+          verified_ref="${image}@${digest}"
+          cosign verify --key cosign.pub "${verified_ref}" > /dev/null
+
+          # Pull the verified digest into rootful storage and tag it :${tag};
+          # `just build-qcow2` reuses that rootful image as-is so BIB records :${tag} as origin.
+          sudo podman pull "${verified_ref}"
+          sudo podman tag "${verified_ref}" "${image_ref}"
+
+          IMAGE_REGISTRY="${registry}" IMAGE_NAME="${name}" just build-qcow2 server "${image}" "${tag}"
+
+          mkdir -p artifacts
+          artifact_name="atomicos-${tag}.qcow2.zst"
+          zstd -T0 --rm output/server/qcow2/disk.qcow2 -o "artifacts/${artifact_name}"
+          (cd artifacts && sha256sum "${artifact_name}" > "${artifact_name}.sha256")
+          echo "ARTIFACT_NAME=atomicos-${tag}-qcow2" >> "${GITHUB_ENV}"
+
+      - name: Upload QCOW2 artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: artifacts/*
+          retention-days: 14
+          if-no-files-found: error

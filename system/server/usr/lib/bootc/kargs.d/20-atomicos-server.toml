@@ -1,0 +1,2 @@
+# Keep both VGA (Proxmox noVNC) and serial console (qm terminal / xterm.js) active
+kargs = ["console=tty0", "console=ttyS0,115200n8"]
