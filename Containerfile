@@ -5,7 +5,7 @@ COPY build /build
 COPY system /system
 COPY cosign.pub /system/usr/share/pki/containers/atomicos.pub
 # Copy homebrew tarball from brew OCI image
-COPY --from=ghcr.io/ublue-os/brew@sha256:9f9c790be806940be501d8d1e5d078bb2ad15f32ced5b38bbc85bbc364b8663f /system_files/usr/share/homebrew.tar.zst /system/usr/share/homebrew.tar.zst
+COPY --from=ghcr.io/ublue-os/brew@sha256:f5b0c3d5be70de99294f41517ab95d1d63724ef46e04da8f904272985bffbe0d /system_files/usr/share/homebrew.tar.zst /system/usr/share/homebrew.tar.zst
 
 # Fedora base-atomic, no DE
 FROM quay.io/fedora-atomic-desktops-preview/base-atomic:45@sha256:ca4c68f2a69fdfaccd8fadd6e15f2a609a1fdf4f93462cda37b84ea89f9e6ffe
