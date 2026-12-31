@@ -21,6 +21,6 @@ jobs:
           persist-credentials: false
 
       - name: Hadolint
-        uses: docker://docker.io/hadolint/hadolint:v2.19.0@sha256:bc75d960fda2b159d4cb351f4c0858bc96b0084ec2620de1dd64a8311f2aa202
+        uses: docker://docker.io/hadolint/hadolint:v2.20.0@sha256:7e7f666cce0dbb21a0e4b0fea3de46ad2bb721202c45ec6653412292fce94d42
         with:
           args: /bin/hadolint --config .github/hadolint.yaml Containerfile
